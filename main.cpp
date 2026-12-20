@@ -1,56 +1,64 @@
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <sys/inotify.h>
 #include <unistd.h>
-#include <cstring>
-#include <cstdlib>
 
-#define EVENT_SIZE  (sizeof(struct inotify_event))
-#define BUF_LEN     (1024 * (EVENT_SIZE + 16))
+constexpr size_t EVENT_SIZE = sizeof(struct inotify_event);
+constexpr size_t BUF_LEN = 1024 * (EVENT_SIZE + 16);
 
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m TARGET DIRECTORY REQUIRED.\n";
-        std::cerr << "USAGE: ./nerv-watch <path>\n";
+        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m Target path required.\n";
+        std::cerr << "USAGE: " << argv[0] << " <path>\n";
         return EXIT_FAILURE;
     }
 
-    const char *target_path = argv[1];
+    const char* target_path = argv[1];
     int fd = inotify_init();
     if (fd < 0) {
-        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m INOTIFY_INIT FAILED.\n";
+        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m inotify_init failed: "
+                  << std::strerror(errno) << "\n";
         return EXIT_FAILURE;
     }
 
     int wd = inotify_add_watch(fd, target_path, IN_MODIFY | IN_CREATE | IN_DELETE);
     if (wd == -1) {
-        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m FAILED TO ATTACH WATCH TO KERNEL.\n";
+        std::cerr << "\x1b[1;31m[SYSTEM PANIC]\x1b[0m inotify_add_watch failed: "
+                  << std::strerror(errno) << "\n";
+        close(fd);
         return EXIT_FAILURE;
     }
 
-    std::cout << "\x1b[1;36m[CASPAR]\x1b[0m NEURAL NETWORK LINK ESTABLISHED. MONITORING: " << target_path << "\n";
+    std::cout << "\x1b[1;36m[CASPAR]\x1b[0m Monitoring: " << target_path << "\n";
 
-    char buffer[BUF_LEN];
+    alignas(struct inotify_event) char buffer[BUF_LEN];
 
     while (true) {
-        int length = read(fd, buffer, BUF_LEN);
+        ssize_t length = read(fd, buffer, BUF_LEN);
         if (length < 0) {
-            std::cerr << "\x1b[1;31m[EMERGENCY]\x1b[0m KERNEL READ ERROR.\n";
+            if (errno == EINTR) {
+                continue;
+            }
+            std::cerr << "\x1b[1;31m[EMERGENCY]\x1b[0m read failed: "
+                      << std::strerror(errno) << "\n";
             break;
         }
 
-        int i = 0;
+        ssize_t i = 0;
         while (i < length) {
-            struct inotify_event *event = (struct inotify_event *) &buffer[i];
-            if (event->len) {
+            const auto* event = reinterpret_cast<const struct inotify_event*>(&buffer[i]);
+            if (event->len > 0) {
                 if (event->mask & IN_CREATE) {
-                    std::cout << "\x1b[1;32m[BALTHASAR]\x1b[0m NEW KERNEL OBJECT DETECTED: " << event->name << "\n";
+                    std::cout << "\x1b[1;32m[BALTHASAR]\x1b[0m CREATED: " << event->name << "\n";
                 } else if (event->mask & IN_DELETE) {
-                    std::cout << "\x1b[1;31m[MELCHIOR]\x1b[0m INODE OBLITERATED: " << event->name << "\n";
+                    std::cout << "\x1b[1;31m[MELCHIOR]\x1b[0m DELETED: " << event->name << "\n";
                 } else if (event->mask & IN_MODIFY) {
-                    std::cout << "\x1b[1;33m[ARENA]\x1b[0m MEMORY MATRIX MUTATED: " << event->name << "\n";
+                    std::cout << "\x1b[1;33m[CASPAR]\x1b[0m MODIFIED: " << event->name << "\n";
                 }
             }
-            i += EVENT_SIZE + event->len;
+            i += static_cast<ssize_t>(EVENT_SIZE + event->len);
         }
     }
 
